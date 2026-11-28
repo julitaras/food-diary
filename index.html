@@ -110,6 +110,21 @@ details.opt .row{margin-top:10px}
 #cr .tb button{background:#222;color:#fff;border-color:#444}
 #cr .tb button.on{background:var(--acc);border-color:var(--acc)}
 .photo .pb button{background:var(--card)}
+.thumbs{width:100%}
+.thumbs.multi{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px}
+.thumbs.multi img{height:140px}
+.th{display:flex;flex-direction:column;min-width:0}
+.tb2{display:flex;flex-wrap:wrap;gap:6px;padding:8px}
+.thumbs.multi .tb2{padding:6px 0 0}
+.tb2 button{padding:5px 8px;font-size:13px;background:var(--card)}
+.stripw{position:relative}
+.strip{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.strip img{flex:0 0 100%;scroll-snap-align:center}
+.cnt{position:absolute;top:10px;right:10px;background:#000a;color:#fff;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;pointer-events:none}
+#lb .lbn{top:50%;right:auto;margin-top:-22px;font-size:26px;padding:6px 16px}
+#lb #lbPrev{left:10px}
+#lb #lbNext{right:10px;left:auto}
 /* ---------- impresión / PDF ---------- */
 #print{display:none}
 @media print{
@@ -122,11 +137,15 @@ details.opt .row{margin-top:10px}
   #print .day h2{font-size:14pt;border-bottom:1.5px solid #000;padding-bottom:3pt;margin:0 0 8pt}
   #print .day h2::first-letter{text-transform:uppercase}
   #print .pm{display:flex;gap:10pt;margin-bottom:10pt;break-inside:avoid}
-  #print .pm img{width:150pt;height:150pt;object-fit:cover;border-radius:6pt;flex:none}
+  #print .imgs{width:150pt;flex:none;display:flex;flex-wrap:wrap;gap:4pt;align-content:flex-start}
+  #print .imgs img{width:72pt;height:72pt;object-fit:cover;border-radius:5pt}
+  #print .imgs img:first-child{width:150pt;height:150pt;border-radius:6pt}
   #print .pm .t{font-weight:700}
   #print .pm .d{white-space:pre-wrap;margin-top:3pt}
   #print .pm .x{color:#444;margin-top:3pt;font-size:11pt}
-  #print.compact .pm img{width:80pt;height:80pt}
+  #print.compact .imgs{width:80pt}
+  #print.compact .imgs img{width:38pt;height:38pt}
+  #print.compact .imgs img:first-child{width:80pt;height:80pt}
 }
 </style>
 </head>
@@ -156,7 +175,7 @@ details.opt .row{margin-top:10px}
   <div class="photo" id="photoBox"></div>
   <p class="help" id="photoNote" hidden></p>
   <input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
-  <input type="file" id="fileGal" accept="image/*" hidden>
+  <input type="file" id="fileGal" accept="image/*" multiple hidden>
   <label>¿Qué comiste? <input id="title" placeholder="Ej: Milanesa de pollo con ensalada" autocomplete="off"></label>
   <label>Cantidad y detalle (se muestra debajo de la foto, nunca encima)
     <textarea id="detail" placeholder="Ej: 1 milanesa mediana al horno, 1 plato de ensalada, 2 cdas de aceite…"></textarea>
@@ -242,7 +261,7 @@ details.opt .row{margin-top:10px}
   <div class="tb" id="crTb"><button data-r="0" class="on">Libre</button><button data-r="1">1:1</button><button data-r="1.3333">4:3</button><button data-r="0.75">3:4</button><button data-r="1.7778">16:9</button>
   <button id="crCancel">Cancelar</button><button id="crOk" class="pri">Listo</button></div></dialog>
 
-<dialog id="lb"><button class="x" id="lbX">✕</button><img id="lbImg" alt=""><div class="h">Pellizcá o usá la rueda para hacer zoom · doble toque para acercar</div></dialog>
+<dialog id="lb"><button class="x" id="lbX">✕</button><button class="x lbn" id="lbPrev" hidden>‹</button><button class="x lbn" id="lbNext" hidden>›</button><img id="lbImg" alt=""><div class="h"><b id="lbCnt"></b> Pellizcá o usá la rueda para hacer zoom · doble toque para acercar</div></dialog>
 <div id="toast"><span id="toastTxt"></span><button id="toastGo">Anotar</button><button id="toastX">✕</button></div>
 
 <dialog id="dlgR"><div class="form">
@@ -269,6 +288,8 @@ const fromIso = s => { const [y,m,d]=s.split('-').map(Number); return new Date(y
 const addDays = (s,n) => { const d=fromIso(s); d.setDate(d.getDate()+n); return iso(d); };
 const fmtDay = s => fromIso(s).toLocaleDateString('es-AR',{weekday:'long',day:'numeric',month:'long'});
 const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const photosOf = m => (m.photos && m.photos.length) ? m.photos : (m.photo ? [m.photo] : []);
+const MAXP = 8;
 const nowTime = () => { const d=new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 /* ---------- IndexedDB ---------- */
@@ -317,7 +338,7 @@ function metaChips(m){
 function cardHTML(m){
   const chips = metaChips(m).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
   return `<article class="meal">
-    ${m.photo?`<img src="${m.photo}" alt="">`:''}
+    ${(()=>{ const ph=photosOf(m); return ph.length>1 ? `<div class="stripw"><div class="strip">${ph.map(x=>`<img src="${x}" alt="">`).join('')}</div><span class="cnt">1/${ph.length}</span></div>` : ph.length ? `<img src="${ph[0]}" alt="">` : ''; })()}
     <div class="mb">
       <div class="mh"><span class="time">${m.time}</span><span class="type">${esc(m.type)}</span></div>
       ${m.title?`<div class="title">${esc(m.title)}</div>`:''}
@@ -327,6 +348,11 @@ function cardHTML(m){
       <div class="acts"><button data-edit="${m.id}">Editar</button></div>
     </div></article>`;
 }
+$('list').addEventListener('scroll',e=>{
+  const st=e.target; if(!st.classList||!st.classList.contains('strip')) return;
+  const i=Math.round(st.scrollLeft/st.clientWidth), c=st.parentNode.querySelector('.cnt');
+  if(c) c.textContent=`${i+1}/${st.querySelectorAll('img').length}`;
+},true);
 $('list').onclick = async e => {
   const id = e.target.dataset.edit; if(!id) return;
   const m = (await allMeals()).find(x=>x.id===id); if(m) openForm(m);
@@ -361,31 +387,37 @@ $('calToday').onclick=()=>{ cur=iso(new Date()); $('dlgC').close(); render(); };
 $('calClose').onclick=()=>$('dlgC').close();
 
 /* ---------- Formulario ---------- */
-let editing=null, photoData=null, origFile=null;
+let editing=null, pics=[];
 
 function suggestType(t){
   const h = +t.slice(0,2);
   return h<10?'Desayuno': h<12?'Colación': h<15?'Almuerzo': h<18?'Merienda': h<23?'Cena':'Otro';
 }
-async function saveToGallery(){
-  if(!origFile) return;
-  const d=new Date(), name=`comida-${iso(d)}-${pad(d.getHours())}${pad(d.getMinutes())}.jpg`;
-  const file=new File([origFile],name,{type:origFile.type||'image/jpeg'});
+async function saveToGallery(i){
+  const x=pics[i]; if(!x||!x.f) return;
+  const d=new Date(), name=`comida-${iso(d)}-${pad(d.getHours())}${pad(d.getMinutes())}${i?'-'+(i+1):''}.jpg`;
+  const file=new File([x.f],name,{type:x.f.type||'image/jpeg'});
   const download=()=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(file); a.download=name; a.click(); };
   if(navigator.canShare && navigator.canShare({files:[file]})){
     try{ await navigator.share({files:[file]}); }catch(e){ if(!e||e.name!=='AbortError') download(); }
   } else download();
 }
 function drawPhoto(){
-  $('photoBox').innerHTML = photoData
-    ? `<img src="${photoData}" alt=""><div class="pb" style="width:100%;background:var(--card)"><button type="button" id="pCrop">✂️ Recortar</button>${origFile?'<button type="button" id="pSave">💾 Guardar en Fotos</button>':''}<button type="button" id="pRm">Quitar foto</button></div>`
-    : `<div class="pb"><button type="button" id="pCam">📷 Sacar foto</button><button type="button" id="pGal">🖼️ Elegir de galería</button></div>`;
-  if(photoData){ $('pRm').onclick = () => { photoData=null; origFile=null; drawPhoto(); }; $('pCrop').onclick = openCrop;
-    if($('pSave')) $('pSave').onclick = saveToGallery; }
-  else { $('pCam').onclick=()=>$('fileCam').click(); $('pGal').onclick=()=>$('fileGal').click(); }
+  const multi=pics.length>1, L=(ico,txt)=>multi?ico:`${ico} ${txt}`;
+  const cells=pics.map((x,i)=>`<div class="th"><img src="${x.d}" alt=""><div class="tb2"><button type="button" data-crop="${i}" aria-label="Recortar" title="Recortar">${L('✂️','Recortar')}</button>${x.f?`<button type="button" data-save="${i}" aria-label="Guardar en Fotos" title="Guardar en Fotos">${L('💾','Guardar en Fotos')}</button>`:''}<button type="button" data-rm="${i}" aria-label="Quitar" title="Quitar">${L('✕','Quitar')}</button></div></div>`).join('');
+  $('photoBox').innerHTML =
+    (pics.length?`<div class="thumbs${pics.length>1?' multi':''}">${cells}</div>`:'') +
+    (pics.length<MAXP?`<div class="pb"><button type="button" id="pCam">📷 ${pics.length?'Otra foto':'Sacar foto'}</button><button type="button" id="pGal">🖼️ ${pics.length?'Agregar de galería':'Elegir de galería'}</button></div>`:`<p class="help" style="padding:8px">Máximo ${MAXP} fotos por comida.</p>`);
+  if($('pCam')){ $('pCam').onclick=()=>$('fileCam').click(); $('pGal').onclick=()=>$('fileGal').click(); }
 }
+$('photoBox').addEventListener('click',e=>{
+  const t=e.target.closest('button'); if(!t) return;
+  if(t.dataset.rm!=null){ pics.splice(+t.dataset.rm,1); drawPhoto(); }
+  else if(t.dataset.crop!=null) openCrop(+t.dataset.crop);
+  else if(t.dataset.save!=null) saveToGallery(+t.dataset.save);
+});
 function openForm(m){
-  editing = m||null; photoData = m?.photo||null; origFile = null;
+  editing = m||null; pics = (m?photosOf(m):[]).map(d=>({d,f:null}));
   $('fTitle').textContent = m?'Editar comida':'Nueva comida';
   const t = m?.time || nowTime();
   $('date').value = m?.date || cur;
@@ -403,10 +435,14 @@ $('add').onclick = () => openForm();
 $('time').oninput = () => { if(!editing) $('type').value = suggestType($('time').value); };
 $('cancel').onclick = () => $('dlg').close();
 for(const id of ['fileCam','fileGal']) $(id).onchange = async e => {
-  const f = e.target.files[0]; e.target.value=''; if(!f) return;
-  origFile = id==='fileCam' ? f : null;
-  if(id==='fileGal') await useGalleryDate(f);
-  photoData = await shrink(f); drawPhoto();
+  const files=[...e.target.files]; e.target.value=''; if(!files.length) return;
+  const first = pics.length===0;
+  for(let k=0;k<files.length && pics.length<MAXP;k++){
+    const f=files[k];
+    if(id==='fileGal' && first && k===0) await useGalleryDate(f);
+    pics.push({d:await shrink(f), f:id==='fileCam'?f:null});
+  }
+  drawPhoto();
 };
 function shrink(file,max=1100,q=.8){
   return new Promise((res,rej)=>{
@@ -466,7 +502,7 @@ async function useGalleryDate(f){
 const num = v => v===''||v==null ? null : Number(v);
 $('f').onsubmit = async e => {
   e.preventDefault();
-  if(!photoData && !$('title').value.trim() && !$('detail').value.trim()){
+  if(!pics.length && !$('title').value.trim() && !$('detail').value.trim()){
     alert('Agregá una foto o un texto.'); return;
   }
   const m = {
@@ -474,7 +510,7 @@ $('f').onsubmit = async e => {
     date: $('date').value, time: $('time').value, type: $('type').value,
     title: $('title').value.trim(), detail: $('detail').value.trim(),
     glu: num($('glu').value), carb: num($('carb').value), ins: num($('ins').value),
-    note: $('note').value.trim(), photo: photoData
+    note: $('note').value.trim(), photos: pics.map(x=>x.d), photo: pics.length?pics[0].d:null
   };
   await putMeal(m);
   $('dlg').close(); cur = m.date; render();
@@ -522,7 +558,7 @@ $('xPrint').onclick = async () => {
     Object.keys(days).sort().map(d=>`<section class="day"><h2>${esc(fmtDay(d))}</h2>${
       days[d].map(m=>{
         const meta = withMeta ? metaChips(m).join(' · ') : '';
-        return `<div class="pm">${photos&&m.photo?`<img src="${m.photo}" alt="">`:''}<div>
+        return `<div class="pm">${photos&&photosOf(m).length?`<div class="imgs">${photosOf(m).map(x=>`<img src="${x}" alt="">`).join('')}</div>`:''}<div>
           <div class="t">${m.time} · ${esc(m.type)}${m.title?' — '+esc(m.title):''}</div>
           ${m.detail?`<div class="d">${esc(m.detail)}</div>`:''}
           ${meta?`<div class="x">${esc(meta)}</div>`:''}
@@ -558,7 +594,8 @@ async function makePdf(){
       doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(30); doc.text(cap(fmtDay(d)),M,y+5);
       doc.setDrawColor(40); doc.setLineWidth(.4); doc.line(M,y+7,PW-M,y+7); y+=12;
       for(const m of days[d]){
-        const hasPhoto=photos&&m.photo, tx=M+(hasPhoto?SZ+5:0), tw=W-(hasPhoto?SZ+5:0);
+        const ph=photos?photosOf(m):[], hasPhoto=ph.length>0, tx=M+(hasPhoto?SZ+5:0), tw=W-(hasPhoto?SZ+5:0);
+        const EX=compact?16:24, perRow=Math.max(1,Math.floor((W+3)/(EX+3))), extra=ph.slice(1), exRows=Math.ceil(extra.length/perRow), exH=exRows?exRows*(EX+3)+2:0;
         const head=`${m.time} - ${m.type}${m.title?' - '+m.title:''}`;
         doc.setFont('helvetica','bold'); doc.setFontSize(11.5);
         const hl=doc.splitTextToSize(head,tw);
@@ -567,13 +604,11 @@ async function makePdf(){
         const meta=withMeta?metaChips(m).map(x=>x.replace(/^🩸 /,'Glucemia ').replace(/^💉 /,'Insulina ')).join('  |  '):'';
         const ml=(meta||(withMeta&&m.note))?doc.splitTextToSize([meta,withMeta?m.note:''].filter(Boolean).join('\n'),tw):[];
         const textH=hl.length*5.2+dl.length*4.7+ml.length*4.5+(dl.length?1.5:0)+(ml.length?1.5:0);
-        const blockH=Math.max(hasPhoto?SZ:0,textH)+6;
+        const mainH=Math.max(hasPhoto?SZ:0,textH), blockH=mainH+exH+6;
         need(blockH);
-        if(hasPhoto){
-          const ip=doc.getImageProperties(m.photo), r=ip.width/ip.height;
-          let w=SZ,h=SZ; if(r>1) h=SZ/r; else w=SZ*r;
-          doc.addImage(m.photo,'JPEG',M+(SZ-w)/2,y+(SZ-h)/2,w,h);
-        }
+        const fit=(src,x0,y0,box)=>{ const ip=doc.getImageProperties(src), r=ip.width/ip.height; let w=box,h=box; if(r>1) h=box/r; else w=box*r; doc.addImage(src,'JPEG',x0+(box-w)/2,y0+(box-h)/2,w,h); };
+        if(hasPhoto) fit(ph[0],M,y,SZ);
+        extra.forEach((src,k)=>fit(src,M+(k%perRow)*(EX+3),y+mainH+3+Math.floor(k/perRow)*(EX+3),EX));
         let ty=y+4;
         doc.setFont('helvetica','bold'); doc.setFontSize(11.5); doc.setTextColor(30); doc.text(hl,tx,ty); ty+=hl.length*5.2;
         if(dl.length){ ty+=1.5; doc.setFont('helvetica','normal'); doc.setFontSize(10.5); doc.setTextColor(40); doc.text(dl,tx,ty); ty+=dl.length*4.7; }
@@ -638,11 +673,12 @@ $('fImp').onchange = async e => {
   const MIN=40;
   const paint=()=>{ box.style.left=b.x+'px'; box.style.top=b.y+'px'; box.style.width=b.w+'px'; box.style.height=b.h+'px'; };
   const clampBox=()=>{ b.w=Math.min(Math.max(b.w,MIN),W); b.h=Math.min(Math.max(b.h,MIN),H); b.x=Math.min(Math.max(b.x,0),W-b.w); b.y=Math.min(Math.max(b.y,0),H-b.h); };
-  window.openCrop=()=>{
-    if(!photoData) return;
+  let cropIdx=0;
+  window.openCrop=i=>{
+    if(!pics[i]) return; cropIdx=i;
     R=0; document.querySelectorAll('#crTb [data-r]').forEach(x=>x.classList.toggle('on',x.dataset.r==='0'));
     img.onload=()=>{ W=img.clientWidth; H=img.clientHeight; b={x:0,y:0,w:W,h:H}; paint(); };
-    cr.showModal(); img.src=photoData;
+    cr.showModal(); img.src=pics[i].d;
   };
   const close=()=>{ if(cr.open) cr.close(); img.removeAttribute('src'); drag=null; };
   $('crCancel').onclick=close;
@@ -677,7 +713,7 @@ $('fImp').onchange = async e => {
     const k=img.naturalWidth/W, c=document.createElement('canvas');
     c.width=Math.round(b.w*k); c.height=Math.round(b.h*k);
     c.getContext('2d').drawImage(img,b.x*k,b.y*k,b.w*k,b.h*k,0,0,c.width,c.height);
-    photoData=c.toDataURL('image/jpeg',.85); close(); drawPhoto();
+    pics[cropIdx].d=c.toDataURL('image/jpeg',.85); close(); drawPhoto();
   };
 })();
 
@@ -687,7 +723,13 @@ $('fImp').onchange = async e => {
   const apply=()=>{ im.style.transform=`translate(-50%,-50%) translate(${tx}px,${ty}px) scale(${sc})`; };
   const clamp=()=>{ sc=Math.min(8,Math.max(1,sc)); if(sc===1){tx=ty=0;} };
   const close=()=>{ if(lb.open) lb.close(); im.removeAttribute('src'); pts.clear(); };
-  window.openZoom=src=>{ im.src=src; sc=1;tx=ty=0; apply(); lb.showModal(); };
+  let list=[], li=0;
+  const show=()=>{ im.src=list[li]; sc=1;tx=ty=0; apply(); const multi=list.length>1;
+    $('lbPrev').hidden=!multi; $('lbNext').hidden=!multi; $('lbCnt').textContent=multi?`${li+1}/${list.length} · `:''; };
+  const step=d=>{ if(list.length<2) return; li=(li+d+list.length)%list.length; show(); };
+  window.openZoom=(l,i=0)=>{ list=Array.isArray(l)?l:[l]; li=i; show(); lb.showModal(); };
+  $('lbPrev').onclick=()=>step(-1); $('lbNext').onclick=()=>step(1);
+  document.addEventListener('keydown',e=>{ if(lb.open&&e.key==='ArrowLeft') step(-1); if(lb.open&&e.key==='ArrowRight') step(1); });
   $('lbX').onclick=close;
   document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&lb.open){e.preventDefault();e.stopPropagation();close();} },true);
   lb.addEventListener('wheel',e=>{ e.preventDefault(); sc*=e.deltaY<0?1.15:1/1.15; clamp(); apply(); },{passive:false});
@@ -706,7 +748,9 @@ $('fImp').onchange = async e => {
   const up=e=>{ pts.delete(e.pointerId); last=pts.size?[...pts.values()][0]:null; };
   lb.addEventListener('pointerup',e=>{ const tapBg=!moved&&sc===1&&e.target===lb; up(e); if(tapBg)close(); });
   lb.addEventListener('pointercancel',up);
-  document.addEventListener('click',e=>{ const t=e.target; if(t.tagName==='IMG'&&(t.closest('.meal')||t.closest('.photo'))) openZoom(t.src); });
+  document.addEventListener('click',e=>{ const t=e.target; if(t.tagName!=='IMG'||!(t.closest('.meal')||t.closest('.photo'))) return;
+    const grp=t.closest('.strip')||t.closest('.thumbs'); const imgs=grp?[...grp.querySelectorAll('img')]:[t];
+    openZoom(imgs.map(x=>x.src), Math.max(0,imgs.indexOf(t))); });
 })();
 
 /* ---------- Recordatorios ---------- */
