@@ -1,6 +1,6 @@
 # Sincronizar con Google Sheets
 
-La app guarda todo en el dispositivo. Si querés **ver tus comidas desde otro navegador/celu** (y tener una planilla con todo), podés conectarla a una hoja de Google tuya. Es opcional.
+La app guarda todo en el dispositivo. Si querés **ver tus comidas desde otro navegador/celu** (y tener una copia en la nube), podés conectarla a una hoja de Google tuya. Es opcional.
 
 ## Cómo funciona
 - La **hoja es privada**. La app no lee la hoja directamente: habla con un pequeño script (Apps Script) que corre con tu cuenta.
@@ -20,5 +20,5 @@ La app guarda todo en el dispositivo. Si querés **ver tus comidas desde otro na
 ## Ojo
 - Quien tenga la URL **y** una clave válida accede a ese registro: usá una clave larga.
 - Si cambiás el código del script tenés que hacer *Implementar → Administrar implementaciones → editar → Nueva versión*, o la URL sigue usando el código viejo.
-- Las comidas borradas quedan en la hoja con `eliminada = 1` (sin fotos). Filtrá esa columna si le pasás la planilla a tu nutri.
-- Los datos de salud van a tu cuenta de Google. Revisá con quién compartís la hoja.
+- Las comidas borradas quedan en la hoja con `eliminada = 1` (sin fotos). Es solo un registro interno de la copia.
+- Los datos de salud van a tu cuenta de Google. No compartas la hoja con nadie: es solo tu copia. Para tu nutri usá el PDF de la app.
