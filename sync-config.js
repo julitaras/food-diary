@@ -6,5 +6,5 @@ window.SYNC_CFG = {
   entries: { user: 'entry.2123482541', id: 'entry.685043051', u: 'entry.1036122595', del: 'entry.1965651544', data: 'entry.2089955186' },  // 'entry.123456789' de cada pregunta
   sheet: '1KcFFMAD1TS_VVliD1Mt3_ysJhGp6K6EvVcd6xDZGibU',  // ID de la hoja de respuestas
   tab: 'Respuestas de formulario 1',
-  key: ''     // API key de Google (solo Sheets API, restringida a tu dominio)
+  key: 'AIzaSyB7zuZhdJ1IqaePEbfwzyG5efLrqSrk2ws'     // API key de Google (solo Sheets API, restringida a tu dominio)
 };
