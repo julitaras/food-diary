@@ -249,7 +249,7 @@ details.opt .row{margin-top:10px}
 <!-- Datos -->
 <dialog id="dlgD"><div class="form">
   <h2>Sincronizar entre dispositivos</h2>
-  <p class="help">Guarda tus comidas (<b>sin fotos</b>) en una hoja de Google, cifradas con tu clave, y las trae a cualquier navegador donde pongas la misma clave. Las fotos quedan en cada dispositivo: para ellas usá la copia de seguridad. Pasos en <a href="https://github.com/julitaras/food-diary/blob/main/sync/LEEME.md" target="_blank" rel="noopener">sync/LEEME.md</a>.</p>
+  <p class="help">Guarda tus comidas y fotos en la nube, cifradas con tu clave, y las trae a cualquier navegador donde pongas la misma clave. En la nube las fotos se guardan achicadas (800 px); en cada dispositivo quedan como las sacaste. Pasos en <a href="https://github.com/julitaras/food-diary/blob/main/sync/LEEME.md" target="_blank" rel="noopener">sync/LEEME.md</a>.</p>
   <label>Tu clave (mínimo 8 caracteres) <input id="syKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
   <p class="help" id="syStat"></p>
   <button id="syGo" class="pri">🔄 Conectar y sincronizar</button>
@@ -286,6 +286,8 @@ details.opt .row{margin-top:10px}
 <div id="print"></div>
 
 <script src="sync-config.js"></script>
+<script src="sync-engine.js"></script>
+<script src="sync-sheets.js"></script>
 <script src="jspdf.umd.min.js"></script>
 <script>
 'use strict';
@@ -522,7 +524,7 @@ $('f').onsubmit = async e => {
     title: $('title').value.trim(), detail: $('detail').value.trim(),
     glu: num($('glu').value), carb: num($('carb').value), ins: num($('ins').value),
     note: $('note').value.trim(), photos: pics.map(x=>x.d), photo: pics.length?pics[0].d:null,
-    updated: Date.now()
+    updated: Date.now(), psync: editing?.psync||null
   };
   await putMeal(m);
   $('dlg').close(); cur = m.date; render(); syncSoon();
@@ -641,79 +643,23 @@ async function makePdf(){
 }
 $('xGo').onclick = makePdf;
 
-/* ---------- Sincronización (Google Form + Google Sheets, como UNLAM-Map) ---------- */
-// Escribe con un Google Form y lee con la API de Sheets. Lo que viaja y queda en la hoja va CIFRADO
-// (AES-GCM) con una llave derivada de tu clave; el "usuario" en la hoja es un código derivado, no la clave.
+/* ---------- Sincronización (la app solo habla con el motor: ver sync-engine.js y el proveedor elegido) ---------- */
 const SY='fd-sync', SYLAST='fd-synclast';
-const SC=window.SYNC_CFG||{};
-const syReady=()=>!!(SC.form&&SC.sheet&&SC.key&&SC.entries&&SC.entries.user&&SC.entries.id&&SC.entries.u&&SC.entries.del&&SC.entries.data);
 const getSy=()=>{ try{ const x=JSON.parse(localStorage.getItem(SY)); return x&&x.key?x:null; }catch{ return null; } };
-let syncing=false, syncAgain=false, syTimer=null, syMsg='', syKeyCache=null;
-const TE=new TextEncoder(), TD=new TextDecoder();
-const toB64=u=>{ let s=''; for(let i=0;i<u.length;i+=8192) s+=String.fromCharCode(...u.subarray(i,i+8192)); return btoa(s); };
-const fromB64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
-async function syKeys(clave){
-  if(syKeyCache&&syKeyCache.clave===clave) return syKeyCache;
-  const base=await crypto.subtle.importKey('raw',TE.encode(clave),'PBKDF2',false,['deriveKey','deriveBits']);
-  const pb=(salt)=>({name:'PBKDF2',salt:TE.encode(salt),iterations:150000,hash:'SHA-256'});
-  const aes=await crypto.subtle.deriveKey(pb('fd-aes-v1'),base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
-  const uid=[...new Uint8Array(await crypto.subtle.deriveBits(pb('fd-id-v1'),base,128))].map(b=>b.toString(16).padStart(2,'0')).join('');
-  return syKeyCache={clave,aes,uid};
-}
-async function syEnc(k,obj){ const iv=crypto.getRandomValues(new Uint8Array(12)); const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},k.aes,TE.encode(JSON.stringify(obj)))); const all=new Uint8Array(12+ct.length); all.set(iv); all.set(ct,12); return toB64(all); }
-async function syDec(k,t){ const all=fromB64(t); return JSON.parse(TD.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:all.subarray(0,12)},k.aes,all.subarray(12)))); }
+let syncing=false, syncAgain=false, syTimer=null, syMsg='';
+Sync.init({ allMeals, putMeal, delMeal, getTomb, setTomb, photosOf });
 function syFill(){
   const c=getSy(); $('syKey').value=c?c.key:'';
   $('syOff').hidden=!c; $('syGo').textContent=c?'🔄 Sincronizar ahora':'🔄 Conectar y sincronizar';
   const l=+localStorage.getItem(SYLAST)||0;
-  $('syStat').textContent = !syReady() ? 'La sincronización todavía no está configurada (ver sync/LEEME.md).' : syMsg || (c ? (l?`Última sincronización: ${new Date(l).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}.`:'Conectado.') : 'Sin conectar: tus comidas viven solo en este dispositivo.');
-}
-async function syRead(){
-  let r; try{ r=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SC.sheet}/values/${encodeURIComponent(SC.tab)}!B:F?key=${SC.key}`); }
-  catch{ throw new Error('Sin conexión.'); }
-  const j=await r.json().catch(()=>({}));
-  if(j.error) throw new Error('Google no dejó leer la hoja ('+(j.error.status||j.error.code)+').');
-  return j.values||[];
-}
-async function syPost(uid,id,u,del,data){
-  const fd=new FormData(), E=SC.entries;
-  fd.append(E.user,uid); fd.append(E.id,id); fd.append(E.u,String(u)); fd.append(E.del,del?'1':'0'); fd.append(E.data,data||'-');
-  try{ await fetch(SC.form,{method:'POST',body:fd,mode:'no-cors'}); }catch{ throw new Error('Sin conexión.'); }
+  $('syStat').textContent = !Sync.ready() ? 'La sincronización todavía no está configurada (ver sync/LEEME.md).' : syMsg || (c ? (l?`Última sincronización: ${new Date(l).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}.`:'Conectado.') : 'Sin conectar: tus comidas viven solo en este dispositivo.');
 }
 async function syncNow(){
-  const c=getSy(); if(!c||!syReady()) return;
+  const c=getSy(); if(!c||!Sync.ready()) return;
   if(syncing){ syncAgain=true; return; }
   syncing=true; syMsg='Sincronizando…'; syFill();
-  let up=0, down=0, gone=0;
   try{
-    const k=await syKeys(c.key);
-    const index={};
-    for(const r of await syRead()){
-      if(r[0]!==k.uid) continue;
-      const u=+r[2]||0, cur=index[r[1]];
-      if(!cur||u>=cur.u) index[r[1]]={u,d:r[3]==='1',p:r[4]};
-    }
-    const tomb=getTomb();
-    for(const [id,t] of Object.entries(tomb)){
-      const r=index[id];
-      if(!r || r.u<t){ await syPost(k.uid,id,t,true,'-'); index[id]={u:t,d:true}; gone++; }
-      delete tomb[id];
-    }
-    setTomb(tomb);
-    const local=await allMeals(), byId=new Map(local.map(m=>[m.id,m]));
-    for(const m of local){
-      const r=index[m.id], u=m.updated||0;
-      if(!r || u>r.u){ const {photo,photos,...txt}=m; await syPost(k.uid,m.id,u,false,await syEnc(k,{...txt,updated:u})); up++; }
-    }
-    for(const [id,r] of Object.entries(index)){
-      const l=byId.get(id), lu=l?(l.updated||0):-1;
-      if(r.d){ if(l && lu<=r.u){ await delMeal(id); down++; } }
-      else if(!l || r.u>lu){
-        let m; try{ m=await syDec(k,r.p); }catch{ continue; }
-        const ph=l?photosOf(l):[];
-        await putMeal({...m,id,updated:r.u,photos:ph,photo:ph[0]||null}); down++;
-      }
-    }
+    const {up,down,gone}=await Sync.run(c.key);
     localStorage.setItem(SYLAST,String(Date.now()));
     syMsg=(up||down||gone)?`Listo ✅ (${up} enviadas, ${down} recibidas${gone?`, ${gone} borradas`:''}).`:'Todo al día ✅';
     if(down) render();
@@ -722,14 +668,14 @@ async function syncNow(){
 }
 const syncSoon=()=>{ if(!getSy()) return; clearTimeout(syTimer); syTimer=setTimeout(syncNow,1500); };
 $('syGo').onclick=async()=>{
-  if(!syReady()){ syFill(); return; }
+  if(!Sync.ready()){ syFill(); return; }
   const key=$('syKey').value.trim();
   if(key.length<8){ syMsg='La clave tiene que tener al menos 8 caracteres.'; syFill(); return; }
   localStorage.setItem(SY,JSON.stringify({key}));
   $('syGo').disabled=true; await syncNow(); $('syGo').disabled=false;
 };
 $('syOff').onclick=()=>{
-  if(!confirm('¿Desconectar? Tus comidas siguen en este dispositivo y en la hoja; solo deja de sincronizar.')) return;
+  if(!confirm('¿Desconectar? Tus comidas siguen en este dispositivo y en la nube; solo deja de sincronizar.')) return;
   localStorage.removeItem(SY); localStorage.removeItem(SYLAST); syMsg=''; syFill();
 };
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden && getSy() && Date.now()-(+localStorage.getItem(SYLAST)||0)>60000) syncNow(); });
