@@ -16,6 +16,7 @@
  */
 window.SyncProviders = window.SyncProviders || {};
 window.Sync = (() => {
+  const PHV = 2; // versión del formato de fotos en la nube (si cambia, se vuelven a subir)
   let H = null; // ganchos de la app: allMeals, putMeal, delMeal, getTomb, setTomb, photosOf
   const prov = () => window.SyncProviders[(window.SYNC_CFG || {}).provider || 'sheets'];
   const ready = () => { const p = prov(); return !!(p && p.ready()); };
@@ -48,19 +49,20 @@ window.Sync = (() => {
     const local = await H.allMeals(), byId = new Map(local.map(m => [m.id, m]));
     for (const m of local) {
       const r = index[m.id], u0 = m.updated || 0;
-      const { photo, photos, psync, ...txt } = m, ph = H.photosOf(m);
-      const falta = ph.length && !psync; // tiene fotos que nunca se subieron (p. ej. se sincronizó antes de existir las fotos)
+      const { photo, photos, psync, phPending, ...txt } = m, ph = H.photosOf(m);
+      const falta = ph.length && (!psync || psync.v !== PHV); // tiene fotos que nunca se subieron (p. ej. se sincronizó antes de existir las fotos)
       if (r && u0 <= r.u && !falta) continue;
       const u = (r && u0 <= r.u) ? Date.now() : u0; // si solo faltan las fotos, cuenta como edición para que los demás dispositivos las bajen
       let info = null, newSync = null;
       if (ph.length) {
         const s = sig(ph);
-        const token = (psync && psync.sig === s) ? psync.token : Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        if (!psync || psync.sig !== s) await P.pushPhotos(conn, m.id, token, await Promise.all(ph.map(x => shrinkData(x))));
-        info = { token, n: ph.length }; newSync = { sig: s, token };
+        const ok = psync && psync.sig === s && psync.v === PHV;
+        const token = ok ? psync.token : Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        if (!ok) await P.pushPhotos(conn, m.id, token, await Promise.all(ph.map(x => shrinkData(x))));
+        info = { token, n: ph.length }; newSync = { sig: s, token, v: PHV };
       }
       await P.pushMeal(conn, { ...txt, updated: u, ph: info }, u);
-      await H.putMeal({ ...m, updated: u, psync: newSync });
+      await H.putMeal({ ...m, updated: u, psync: newSync, phPending: null });
       up++;
     }
 
@@ -75,14 +77,21 @@ window.Sync = (() => {
     for (const id of want) {
       const m = got[id]; if (!m) continue;
       const l = byId.get(id), { ph, ...rest } = m;
-      let photos = l ? H.photosOf(l) : [], psync = (l && l.psync) || null;
+      let photos = l ? H.photosOf(l) : [], psync = (l && l.psync) || null, phPending = null;
       if (!ph) { photos = []; psync = null; }
       else if (!psync || psync.token !== ph.token) {
         const f = await P.pullPhotos(conn, id, ph.token, ph.n);
-        if (f) { photos = f; psync = { sig: sig(f), token: ph.token }; }
+        if (f) { photos = f; psync = { sig: sig(f), token: ph.token, v: PHV }; }
+        else phPending = ph; // las fotos todavía no están completas en la nube: se reintenta en la próxima sincronización
       }
-      await H.putMeal({ ...rest, id, updated: index[id].u, photos, photo: photos[0] || null, psync });
+      await H.putMeal({ ...rest, id, updated: index[id].u, photos, photo: photos[0] || null, psync, phPending });
       down++;
+    }
+    // fotos que quedaron pendientes en sincronizaciones anteriores
+    for (const m of local) {
+      if (!m.phPending || want.includes(m.id) || !index[m.id] || index[m.id].d) continue;
+      const f = await P.pullPhotos(conn, m.id, m.phPending.token, m.phPending.n);
+      if (f) { await H.putMeal({ ...m, photos: f, photo: f[0] || null, psync: { sig: sig(f), token: m.phPending.token, v: PHV }, phPending: null }); down++; }
     }
     return { up, down, gone };
   }

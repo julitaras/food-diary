@@ -8,7 +8,7 @@
  */
 (() => {
   const C = () => window.SYNC_CFG || {};
-  const TE = new TextEncoder(), TD = new TextDecoder(), CHUNK = 40000;
+  const TE = new TextEncoder(), TD = new TextDecoder(), CHUNK = 20000; // Google Forms rechaza en silencio respuestas muy largas (40.000 no entran)
   const ready = () => { const c = C(), e = c.entries || {}; return !!(c.form && c.sheet && c.key && e.user && e.id && e.u && e.del && e.data); };
   const toB64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
   const fromB64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
@@ -80,11 +80,23 @@
   const pushMeal = (k, m, u) => enc(k, TE.encode(JSON.stringify(m))).then(d => post(k, m.id, u, 0, d));
   const remove = (k, id, u) => post(k, id, u, 1, '-');
   async function pushPhotos(k, id, token, photos) {
+    const need = new Set();
     for (let n = 0; n < photos.length; n++) {
       const bytes = fromB64(photos[n].split(',')[1]), text = await enc(k, bytes);
       const total = Math.ceil(text.length / CHUNK);
-      for (let c = 0; c < total; c++) await post(k, `${id}.${token}.${n}.${total}`, c, 2, text.slice(c * CHUNK, (c + 1) * CHUNK));
+      for (let c = 0; c < total; c++) {
+        const pid = `${id}.${token}.${n}.${total}`;
+        await post(k, pid, c, 2, text.slice(c * CHUNK, (c + 1) * CHUNK)); need.add(pid + '#' + c);
+      }
     }
+    // El envío al formulario es "a ciegas": confirmamos leyendo que llegaron TODOS los trozos
+    for (let t = 0; t < 4; t++) {
+      const j = await gget(`values/${encodeURIComponent(C().tab)}!B:E?key=${C().key}`), have = new Set();
+      (j.values || []).forEach(r => { if (r[0] === k.uid && r[3] === '2') have.add(r[1] + '#' + (+r[2])); });
+      if ([...need].every(x => have.has(x))) return;
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    throw new Error('Google no guardó todas las partes de una foto. Probá sincronizar de nuevo.');
   }
   async function pullPhotos(k, id, token, n) {
     const plan = [];

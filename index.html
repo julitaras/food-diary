@@ -524,7 +524,7 @@ $('f').onsubmit = async e => {
     title: $('title').value.trim(), detail: $('detail').value.trim(),
     glu: num($('glu').value), carb: num($('carb').value), ins: num($('ins').value),
     note: $('note').value.trim(), photos: pics.map(x=>x.d), photo: pics.length?pics[0].d:null,
-    updated: Date.now(), psync: editing?.psync||null
+    updated: Date.now(), psync: editing?.psync||null, phPending: editing?.phPending||null
   };
   await putMeal(m);
   $('dlg').close(); cur = m.date; render(); syncSoon();
