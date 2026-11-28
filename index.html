@@ -249,8 +249,7 @@ details.opt .row{margin-top:10px}
 <!-- Datos -->
 <dialog id="dlgD"><div class="form">
   <h2>Sincronizar entre dispositivos</h2>
-  <p class="help">Guarda tus comidas (con fotos) en <b>tu propia hoja de Google</b> y las trae a cualquier navegador donde pongas la misma dirección y clave. Pasos en <a href="https://github.com/julitaras/food-diary/blob/main/sync/LEEME.md" target="_blank" rel="noopener">sync/LEEME.md</a>.</p>
-  <label>Dirección del script <input id="syUrl" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <p class="help">Guarda tus comidas (<b>sin fotos</b>) en una hoja de Google, cifradas con tu clave, y las trae a cualquier navegador donde pongas la misma clave. Las fotos quedan en cada dispositivo: para ellas usá la copia de seguridad. Pasos en <a href="https://github.com/julitaras/food-diary/blob/main/sync/LEEME.md" target="_blank" rel="noopener">sync/LEEME.md</a>.</p>
   <label>Tu clave (mínimo 8 caracteres) <input id="syKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
   <p class="help" id="syStat"></p>
   <button id="syGo" class="pri">🔄 Conectar y sincronizar</button>
@@ -286,6 +285,7 @@ details.opt .row{margin-top:10px}
 
 <div id="print"></div>
 
+<script src="sync-config.js"></script>
 <script src="jspdf.umd.min.js"></script>
 <script>
 'use strict';
@@ -641,55 +641,77 @@ async function makePdf(){
 }
 $('xGo').onclick = makePdf;
 
-/* ---------- Sincronización (Google Sheets vía Apps Script) ---------- */
+/* ---------- Sincronización (Google Form + Google Sheets, como UNLAM-Map) ---------- */
+// Escribe con un Google Form y lee con la API de Sheets. Lo que viaja y queda en la hoja va CIFRADO
+// (AES-GCM) con una llave derivada de tu clave; el "usuario" en la hoja es un código derivado, no la clave.
 const SY='fd-sync', SYLAST='fd-synclast';
-const getSy=()=>{ try{ const x=JSON.parse(localStorage.getItem(SY)); return x&&x.url&&x.key?x:null; }catch{ return null; } };
-let syncing=false, syncAgain=false, syTimer=null, syMsg='';
+const SC=window.SYNC_CFG||{};
+const syReady=()=>!!(SC.form&&SC.sheet&&SC.key&&SC.entries&&SC.entries.user&&SC.entries.id&&SC.entries.u&&SC.entries.del&&SC.entries.data);
+const getSy=()=>{ try{ const x=JSON.parse(localStorage.getItem(SY)); return x&&x.key?x:null; }catch{ return null; } };
+let syncing=false, syncAgain=false, syTimer=null, syMsg='', syKeyCache=null;
+const TE=new TextEncoder(), TD=new TextDecoder();
+const toB64=u=>{ let s=''; for(let i=0;i<u.length;i+=8192) s+=String.fromCharCode(...u.subarray(i,i+8192)); return btoa(s); };
+const fromB64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+async function syKeys(clave){
+  if(syKeyCache&&syKeyCache.clave===clave) return syKeyCache;
+  const base=await crypto.subtle.importKey('raw',TE.encode(clave),'PBKDF2',false,['deriveKey','deriveBits']);
+  const pb=(salt)=>({name:'PBKDF2',salt:TE.encode(salt),iterations:150000,hash:'SHA-256'});
+  const aes=await crypto.subtle.deriveKey(pb('fd-aes-v1'),base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+  const uid=[...new Uint8Array(await crypto.subtle.deriveBits(pb('fd-id-v1'),base,128))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  return syKeyCache={clave,aes,uid};
+}
+async function syEnc(k,obj){ const iv=crypto.getRandomValues(new Uint8Array(12)); const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},k.aes,TE.encode(JSON.stringify(obj)))); const all=new Uint8Array(12+ct.length); all.set(iv); all.set(ct,12); return toB64(all); }
+async function syDec(k,t){ const all=fromB64(t); return JSON.parse(TD.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:all.subarray(0,12)},k.aes,all.subarray(12)))); }
 function syFill(){
-  const c=getSy(); $('syUrl').value=c?c.url:''; $('syKey').value=c?c.key:'';
+  const c=getSy(); $('syKey').value=c?c.key:'';
   $('syOff').hidden=!c; $('syGo').textContent=c?'🔄 Sincronizar ahora':'🔄 Conectar y sincronizar';
   const l=+localStorage.getItem(SYLAST)||0;
-  $('syStat').textContent = syMsg || (c ? (l?`Última sincronización: ${new Date(l).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}.`:'Conectado.') : 'Sin conectar: tus comidas viven solo en este dispositivo.');
+  $('syStat').textContent = !syReady() ? 'La sincronización todavía no está configurada (ver sync/LEEME.md).' : syMsg || (c ? (l?`Última sincronización: ${new Date(l).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}.`:'Conectado.') : 'Sin conectar: tus comidas viven solo en este dispositivo.');
 }
-async function syApi(c,body){
-  let r;
-  try{ r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({key:c.key,...body})}); }
-  catch{ throw new Error('Sin conexión o dirección incorrecta.'); }
-  let j; try{ j=await r.json(); }catch{ throw new Error('La dirección no responde como el script (¿está publicado para "Cualquier persona"?).'); }
-  if(!j.ok) throw new Error(j.error==='clave'?'La clave no coincide con la del script.':('Error del script: '+j.error));
-  return j;
+async function syRead(){
+  let r; try{ r=await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SC.sheet}/values/${encodeURIComponent(SC.tab)}!B:F?key=${SC.key}`); }
+  catch{ throw new Error('Sin conexión.'); }
+  const j=await r.json().catch(()=>({}));
+  if(j.error) throw new Error('Google no dejó leer la hoja ('+(j.error.status||j.error.code)+').');
+  return j.values||[];
+}
+async function syPost(uid,id,u,del,data){
+  const fd=new FormData(), E=SC.entries;
+  fd.append(E.user,uid); fd.append(E.id,id); fd.append(E.u,String(u)); fd.append(E.del,del?'1':'0'); fd.append(E.data,data||'-');
+  try{ await fetch(SC.form,{method:'POST',body:fd,mode:'no-cors'}); }catch{ throw new Error('Sin conexión.'); }
 }
 async function syncNow(){
-  const c=getSy(); if(!c) return;
+  const c=getSy(); if(!c||!syReady()) return;
   if(syncing){ syncAgain=true; return; }
-  syncing=true; syMsg='Sincronizando…'; if($('dlgD').open) syFill();
+  syncing=true; syMsg='Sincronizando…'; syFill();
   let up=0, down=0, gone=0;
   try{
-    let {index}=await syApi(c,{action:'index'});
+    const k=await syKeys(c.key);
+    const index={};
+    for(const r of await syRead()){
+      if(r[0]!==k.uid) continue;
+      const u=+r[2]||0, cur=index[r[1]];
+      if(!cur||u>=cur.u) index[r[1]]={u,d:r[3]==='1',p:r[4]};
+    }
     const tomb=getTomb();
     for(const [id,t] of Object.entries(tomb)){
       const r=index[id];
-      if(!r || r.u<t){ await syApi(c,{action:'del',id,u:t}); index[id]={u:t,d:1}; gone++; }
+      if(!r || r.u<t){ await syPost(k.uid,id,t,true,'-'); index[id]={u:t,d:true}; gone++; }
       delete tomb[id];
     }
     setTomb(tomb);
     const local=await allMeals(), byId=new Map(local.map(m=>[m.id,m]));
     for(const m of local){
       const r=index[m.id], u=m.updated||0;
-      if(!r || u>r.u){ await syApi(c,{action:'push',meal:{...m,photos:photosOf(m),photo:undefined,updated:u}}); up++; }
+      if(!r || u>r.u){ const {photo,photos,...txt}=m; await syPost(k.uid,m.id,u,false,await syEnc(k,{...txt,updated:u})); up++; }
     }
-    const want=[];
     for(const [id,r] of Object.entries(index)){
       const l=byId.get(id), lu=l?(l.updated||0):-1;
       if(r.d){ if(l && lu<=r.u){ await delMeal(id); down++; } }
-      else if(!l || r.u>lu) want.push(id);
-    }
-    for(let i=0;i<want.length;i+=40){
-      const {meals}=await syApi(c,{action:'pull',ids:want.slice(i,i+40)});
-      for(const m of meals){
-        const {nphotos,...rest}=m;
-        let photos=[]; if(nphotos) photos=(await syApi(c,{action:'photos',id:m.id})).photos;
-        await putMeal({...rest,photos,photo:photos[0]||null}); down++;
+      else if(!l || r.u>lu){
+        let m; try{ m=await syDec(k,r.p); }catch{ continue; }
+        const ph=l?photosOf(l):[];
+        await putMeal({...m,id,updated:r.u,photos:ph,photo:ph[0]||null}); down++;
       }
     }
     localStorage.setItem(SYLAST,String(Date.now()));
@@ -700,10 +722,10 @@ async function syncNow(){
 }
 const syncSoon=()=>{ if(!getSy()) return; clearTimeout(syTimer); syTimer=setTimeout(syncNow,1500); };
 $('syGo').onclick=async()=>{
-  const url=$('syUrl').value.trim(), key=$('syKey').value.trim();
-  if(!/^https:\/\/script\.google\.com\//.test(url)){ syMsg='La dirección tiene que empezar con https://script.google.com/'; syFill(); return; }
-  if(!key){ syMsg='Falta la clave.'; syFill(); return; }
-  localStorage.setItem(SY,JSON.stringify({url,key}));
+  if(!syReady()){ syFill(); return; }
+  const key=$('syKey').value.trim();
+  if(key.length<8){ syMsg='La clave tiene que tener al menos 8 caracteres.'; syFill(); return; }
+  localStorage.setItem(SY,JSON.stringify({key}));
   $('syGo').disabled=true; await syncNow(); $('syGo').disabled=false;
 };
 $('syOff').onclick=()=>{
