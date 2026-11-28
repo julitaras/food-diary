@@ -219,9 +219,10 @@ details.opt .row{margin-top:10px}
     <label class="ck"><input type="checkbox" id="xCompact"> Fotos chicas (menos hojas)</label>
   </div>
   <p class="help" id="xInfo"></p>
-  <p class="help">Se abre la ventana de impresión: elegí <b>Guardar como PDF</b> para tener el archivo y mandarlo.</p>
+  <p class="help">Se crea un archivo PDF. En el celu se abre la hoja de compartir: guardalo en <b>Archivos</b> o mandalo directo por WhatsApp o mail.</p>
   <div class="foot">
     <button type="button" id="xCancel">Cerrar</button>
+    <button type="button" id="xPrint" title="Para imprimir desde la compu">Imprimir</button>
     <button type="button" class="pri" id="xGo">Generar PDF</button>
   </div>
 </div></dialog>
@@ -258,6 +259,7 @@ details.opt .row{margin-top:10px}
 
 <div id="print"></div>
 
+<script src="jspdf.umd.min.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -506,7 +508,7 @@ $('btnExport').onclick = () => { applyPreset('week'); $('dlgX').showModal(); };
 document.querySelectorAll('#presets button').forEach(b=>b.onclick=()=>applyPreset(b.dataset.p));
 for(const id of ['xFrom','xTo']) $(id).onchange = () => { document.querySelectorAll('#presets button').forEach(b=>b.classList.toggle('on',b.dataset.p==='custom')); info(); };
 $('xCancel').onclick = () => $('dlgX').close();
-$('xGo').onclick = async () => {
+$('xPrint').onclick = async () => {
   let a=$('xFrom').value,b=$('xTo').value;
   if(!a||!b){alert('Elegí las fechas.');return;}
   if(a>b)[a,b]=[b,a];
@@ -531,6 +533,66 @@ $('xGo').onclick = async () => {
   await new Promise(r=>setTimeout(r,150));
   window.print(); document.title=prev;
 };
+
+/* ---------- PDF real (jsPDF) ---------- */
+async function makePdf(){
+  let a=$('xFrom').value,b=$('xTo').value;
+  if(!a||!b){alert('Elegí las fechas.');return;}
+  if(a>b)[a,b]=[b,a];
+  const ms=await mealsBetween(a,b);
+  if(!ms.length){alert('No hay comidas en ese rango.');return;}
+  const btn=$('xGo'); btn.disabled=true; btn.textContent='Creando PDF…';
+  try{
+    const photos=$('xPhotos').checked, withMeta=$('xGlu').checked, compact=$('xCompact').checked;
+    const { jsPDF }=window.jspdf, doc=new jsPDF({unit:'mm',format:'a4'});
+    const M=15, PW=210, PH=297, W=PW-2*M, SZ=compact?24:42;
+    let y=M;
+    const need=h=>{ if(y+h>PH-M){ doc.addPage(); y=M; return true; } return false; };
+    const cap=t=>t.charAt(0).toUpperCase()+t.slice(1);
+    const range = a===b ? cap(fmtDay(a)) : `${fromIso(a).toLocaleDateString('es-AR')} al ${fromIso(b).toLocaleDateString('es-AR')}`;
+    doc.setFont('helvetica','bold'); doc.setFontSize(20); doc.setTextColor(30); doc.text('Diario de comidas',M,y+6); y+=11;
+    doc.setFont('helvetica','normal'); doc.setFontSize(11); doc.setTextColor(110); doc.text(range,M,y+2); y+=10;
+    const days={}; ms.forEach(m=>(days[m.date]??=[]).push(m));
+    for(const d of Object.keys(days).sort()){
+      need(20);
+      doc.setFont('helvetica','bold'); doc.setFontSize(13); doc.setTextColor(30); doc.text(cap(fmtDay(d)),M,y+5);
+      doc.setDrawColor(40); doc.setLineWidth(.4); doc.line(M,y+7,PW-M,y+7); y+=12;
+      for(const m of days[d]){
+        const hasPhoto=photos&&m.photo, tx=M+(hasPhoto?SZ+5:0), tw=W-(hasPhoto?SZ+5:0);
+        const head=`${m.time} - ${m.type}${m.title?' - '+m.title:''}`;
+        doc.setFont('helvetica','bold'); doc.setFontSize(11.5);
+        const hl=doc.splitTextToSize(head,tw);
+        doc.setFont('helvetica','normal'); doc.setFontSize(10.5);
+        const dl=m.detail?doc.splitTextToSize(m.detail,tw):[];
+        const meta=withMeta?metaChips(m).map(x=>x.replace(/^🩸 /,'Glucemia ').replace(/^💉 /,'Insulina ')).join('  |  '):'';
+        const ml=(meta||(withMeta&&m.note))?doc.splitTextToSize([meta,withMeta?m.note:''].filter(Boolean).join('\n'),tw):[];
+        const textH=hl.length*5.2+dl.length*4.7+ml.length*4.5+(dl.length?1.5:0)+(ml.length?1.5:0);
+        const blockH=Math.max(hasPhoto?SZ:0,textH)+6;
+        need(blockH);
+        if(hasPhoto){
+          const ip=doc.getImageProperties(m.photo), r=ip.width/ip.height;
+          let w=SZ,h=SZ; if(r>1) h=SZ/r; else w=SZ*r;
+          doc.addImage(m.photo,'JPEG',M+(SZ-w)/2,y+(SZ-h)/2,w,h);
+        }
+        let ty=y+4;
+        doc.setFont('helvetica','bold'); doc.setFontSize(11.5); doc.setTextColor(30); doc.text(hl,tx,ty); ty+=hl.length*5.2;
+        if(dl.length){ ty+=1.5; doc.setFont('helvetica','normal'); doc.setFontSize(10.5); doc.setTextColor(40); doc.text(dl,tx,ty); ty+=dl.length*4.7; }
+        if(ml.length){ ty+=1.5; doc.setFont('helvetica','normal'); doc.setFontSize(10); doc.setTextColor(100); doc.text(ml,tx,ty); }
+        y+=blockH;
+      }
+      y+=3;
+    }
+    const name=`diario-comidas-${a}${a===b?'':'_a_'+b}.pdf`;
+    const file=new File([doc.output('blob')],name,{type:'application/pdf'});
+    $('dlgX').close();
+    if(matchMedia('(pointer:coarse)').matches && navigator.canShare && navigator.canShare({files:[file]})){
+      try{ await navigator.share({files:[file],title:'Diario de comidas'}); }
+      catch(e){ if(!e||e.name!=='AbortError') doc.save(name); }
+    } else doc.save(name);
+  }catch(e){ console.error(e); alert('No se pudo crear el PDF.'); }
+  finally{ btn.disabled=false; btn.textContent='Generar PDF'; }
+}
+$('xGo').onclick = makePdf;
 
 /* ---------- Backup ---------- */
 $('btnData').onclick = () => { $('lastBk').textContent=bkText(); $('dlgD').showModal(); };
