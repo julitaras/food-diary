@@ -1,5 +1,5 @@
 // Configuración de la sincronización (se completa una sola vez; ver sync/LEEME.md).
-// Es lo mismo que hace UNLAM-Map: escribe con un Google Form y lee con la API de Google Sheets.
+// Escribe con un Google Form y lee con la API de Google Sheets.
 // Estos datos pueden ser públicos: lo que se guarda en la hoja va CIFRADO con la clave de cada persona.
 window.SYNC_CFG = {
   provider: 'sheets',  // dónde se guarda: ver sync-engine.js (interfaz) y sync-sheets.js (proveedor actual)

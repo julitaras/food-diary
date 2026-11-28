@@ -1,4 +1,4 @@
-/* Proveedor "sheets": Google Form para escribir + Google Sheets API para leer (como UNLAM-Map).
+/* Proveedor "sheets": Google Form para escribir + Google Sheets API para leer.
  * Todo lo que se guarda va cifrado (AES-GCM) con una llave derivada de la clave del usuario; la hoja
  * solo ve un código de usuario derivado y texto ilegible. Las fotos se parten en trozos de texto.
  *
