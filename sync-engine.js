@@ -47,9 +47,11 @@ window.Sync = (() => {
     // 2) cambios hechos acá
     const local = await H.allMeals(), byId = new Map(local.map(m => [m.id, m]));
     for (const m of local) {
-      const r = index[m.id], u = m.updated || 0;
-      if (r && u <= r.u) continue;
+      const r = index[m.id], u0 = m.updated || 0;
       const { photo, photos, psync, ...txt } = m, ph = H.photosOf(m);
+      const falta = ph.length && !psync; // tiene fotos que nunca se subieron (p. ej. se sincronizó antes de existir las fotos)
+      if (r && u0 <= r.u && !falta) continue;
+      const u = (r && u0 <= r.u) ? Date.now() : u0; // si solo faltan las fotos, cuenta como edición para que los demás dispositivos las bajen
       let info = null, newSync = null;
       if (ph.length) {
         const s = sig(ph);
@@ -58,7 +60,7 @@ window.Sync = (() => {
         info = { token, n: ph.length }; newSync = { sig: s, token };
       }
       await P.pushMeal(conn, { ...txt, updated: u, ph: info }, u);
-      await H.putMeal({ ...m, psync: newSync });
+      await H.putMeal({ ...m, updated: u, psync: newSync });
       up++;
     }
 
