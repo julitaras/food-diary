@@ -248,6 +248,14 @@ details.opt .row{margin-top:10px}
 
 <!-- Datos -->
 <dialog id="dlgD"><div class="form">
+  <h2>Sincronizar entre dispositivos</h2>
+  <p class="help">Guarda tus comidas (con fotos) en <b>tu propia hoja de Google</b> y las trae a cualquier navegador donde pongas la misma dirección y clave. Pasos en <a href="https://github.com/julitaras/food-diary/blob/main/sync/LEEME.md" target="_blank" rel="noopener">sync/LEEME.md</a>.</p>
+  <label>Dirección del script <input id="syUrl" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label>Tu clave (mínimo 8 caracteres) <input id="syKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <p class="help" id="syStat"></p>
+  <button id="syGo" class="pri">🔄 Conectar y sincronizar</button>
+  <button id="syOff" class="danger" hidden>Desconectar este dispositivo</button>
+  <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:4px 0">
   <h2>Copia de seguridad</h2>
   <p class="help">Todo se guarda solo en este navegador/dispositivo. Hacé una copia cada tanto: se abre la hoja de compartir y la guardás en <b>Archivos → iCloud Drive</b>. Si cambiás de celu o compu, la importás acá.</p>
   <p class="help" id="lastBk"></p>
@@ -310,6 +318,9 @@ const tx = (mode,fn) => new Promise((res,rej)=>{
 });
 const putMeal = m => tx('readwrite', s => s.put(m));
 const delMeal = id => tx('readwrite', s => s.delete(id));
+const TOMB='fd-tomb';
+const getTomb=()=>{ try{ return JSON.parse(localStorage.getItem(TOMB))||{}; }catch{ return {}; } };
+const setTomb=t=>{ try{ localStorage.setItem(TOMB,JSON.stringify(t)); }catch{} };
 const allMeals = () => tx('readonly', s => s.getAll());
 const mealsBetween = async (a,b) =>
   (await allMeals()).filter(m=>m.date>=a && m.date<=b)
@@ -510,13 +521,14 @@ $('f').onsubmit = async e => {
     date: $('date').value, time: $('time').value, type: $('type').value,
     title: $('title').value.trim(), detail: $('detail').value.trim(),
     glu: num($('glu').value), carb: num($('carb').value), ins: num($('ins').value),
-    note: $('note').value.trim(), photos: pics.map(x=>x.d), photo: pics.length?pics[0].d:null
+    note: $('note').value.trim(), photos: pics.map(x=>x.d), photo: pics.length?pics[0].d:null,
+    updated: Date.now()
   };
   await putMeal(m);
-  $('dlg').close(); cur = m.date; render();
+  $('dlg').close(); cur = m.date; render(); syncSoon();
 };
 $('del').onclick = async () => {
-  if(editing && confirm('¿Borrar esta comida?')){ await delMeal(editing.id); $('dlg').close(); render(); }
+  if(editing && confirm('¿Borrar esta comida?')){ await delMeal(editing.id); const t=getTomb(); t[editing.id]=Date.now(); setTomb(t); $('dlg').close(); render(); syncSoon(); }
 };
 
 /* ---------- Exportar ---------- */
@@ -629,8 +641,79 @@ async function makePdf(){
 }
 $('xGo').onclick = makePdf;
 
+/* ---------- Sincronización (Google Sheets vía Apps Script) ---------- */
+const SY='fd-sync', SYLAST='fd-synclast';
+const getSy=()=>{ try{ const x=JSON.parse(localStorage.getItem(SY)); return x&&x.url&&x.key?x:null; }catch{ return null; } };
+let syncing=false, syncAgain=false, syTimer=null, syMsg='';
+function syFill(){
+  const c=getSy(); $('syUrl').value=c?c.url:''; $('syKey').value=c?c.key:'';
+  $('syOff').hidden=!c; $('syGo').textContent=c?'🔄 Sincronizar ahora':'🔄 Conectar y sincronizar';
+  const l=+localStorage.getItem(SYLAST)||0;
+  $('syStat').textContent = syMsg || (c ? (l?`Última sincronización: ${new Date(l).toLocaleString('es-AR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}.`:'Conectado.') : 'Sin conectar: tus comidas viven solo en este dispositivo.');
+}
+async function syApi(c,body){
+  let r;
+  try{ r=await fetch(c.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({key:c.key,...body})}); }
+  catch{ throw new Error('Sin conexión o dirección incorrecta.'); }
+  let j; try{ j=await r.json(); }catch{ throw new Error('La dirección no responde como el script (¿está publicado para "Cualquier persona"?).'); }
+  if(!j.ok) throw new Error(j.error==='clave'?'La clave no coincide con la del script.':('Error del script: '+j.error));
+  return j;
+}
+async function syncNow(){
+  const c=getSy(); if(!c) return;
+  if(syncing){ syncAgain=true; return; }
+  syncing=true; syMsg='Sincronizando…'; if($('dlgD').open) syFill();
+  let up=0, down=0, gone=0;
+  try{
+    let {index}=await syApi(c,{action:'index'});
+    const tomb=getTomb();
+    for(const [id,t] of Object.entries(tomb)){
+      const r=index[id];
+      if(!r || r.u<t){ await syApi(c,{action:'del',id,u:t}); index[id]={u:t,d:1}; gone++; }
+      delete tomb[id];
+    }
+    setTomb(tomb);
+    const local=await allMeals(), byId=new Map(local.map(m=>[m.id,m]));
+    for(const m of local){
+      const r=index[m.id], u=m.updated||0;
+      if(!r || u>r.u){ await syApi(c,{action:'push',meal:{...m,photos:photosOf(m),photo:undefined,updated:u}}); up++; }
+    }
+    const want=[];
+    for(const [id,r] of Object.entries(index)){
+      const l=byId.get(id), lu=l?(l.updated||0):-1;
+      if(r.d){ if(l && lu<=r.u){ await delMeal(id); down++; } }
+      else if(!l || r.u>lu) want.push(id);
+    }
+    for(let i=0;i<want.length;i+=40){
+      const {meals}=await syApi(c,{action:'pull',ids:want.slice(i,i+40)});
+      for(const m of meals){
+        const {nphotos,...rest}=m;
+        let photos=[]; if(nphotos) photos=(await syApi(c,{action:'photos',id:m.id})).photos;
+        await putMeal({...rest,photos,photo:photos[0]||null}); down++;
+      }
+    }
+    localStorage.setItem(SYLAST,String(Date.now()));
+    syMsg=(up||down||gone)?`Listo ✅ (${up} enviadas, ${down} recibidas${gone?`, ${gone} borradas`:''}).`:'Todo al día ✅';
+    if(down) render();
+  }catch(e){ syMsg='⚠️ '+e.message; }
+  finally{ syncing=false; syFill(); if(syncAgain){ syncAgain=false; syncNow(); } }
+}
+const syncSoon=()=>{ if(!getSy()) return; clearTimeout(syTimer); syTimer=setTimeout(syncNow,1500); };
+$('syGo').onclick=async()=>{
+  const url=$('syUrl').value.trim(), key=$('syKey').value.trim();
+  if(!/^https:\/\/script\.google\.com\//.test(url)){ syMsg='La dirección tiene que empezar con https://script.google.com/'; syFill(); return; }
+  if(!key){ syMsg='Falta la clave.'; syFill(); return; }
+  localStorage.setItem(SY,JSON.stringify({url,key}));
+  $('syGo').disabled=true; await syncNow(); $('syGo').disabled=false;
+};
+$('syOff').onclick=()=>{
+  if(!confirm('¿Desconectar? Tus comidas siguen en este dispositivo y en la hoja; solo deja de sincronizar.')) return;
+  localStorage.removeItem(SY); localStorage.removeItem(SYLAST); syMsg=''; syFill();
+};
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden && getSy() && Date.now()-(+localStorage.getItem(SYLAST)||0)>60000) syncNow(); });
+
 /* ---------- Backup ---------- */
-$('btnData').onclick = () => { $('lastBk').textContent=bkText(); $('dlgD').showModal(); };
+$('btnData').onclick = () => { $('lastBk').textContent=bkText(); syFill(); $('dlgD').showModal(); };
 $('dClose').onclick = () => $('dlgD').close();
 const lastBk = () => { try{ return +localStorage.getItem('fd-lastbk')||0; }catch{ return 0; } };
 const bkAgo = () => { const l=lastBk(); if(!l) return null; return Math.floor((Date.now()-l)/864e5); };
@@ -662,7 +745,7 @@ $('fImp').onchange = async e => {
     const data=JSON.parse(await f.text());
     if(!Array.isArray(data.meals)) throw 0;
     for(const m of data.meals) await putMeal(m);
-    alert(`Se importaron ${data.meals.length} comidas.`); $('dlgD').close(); render();
+    alert(`Se importaron ${data.meals.length} comidas.`); $('dlgD').close(); render(); syncSoon();
   }catch{ alert('Archivo no válido.'); }
 };
 
@@ -813,7 +896,7 @@ $('rIcs').onclick=()=>{
 };
 
 /* ---------- Init ---------- */
-openDB().then(d=>{ db=d; render(); navigator.storage?.persist?.(); checkReminders(); checkBackup(); });
+openDB().then(d=>{ db=d; render(); navigator.storage?.persist?.(); checkReminders(); checkBackup(); syncNow(); });
 </script>
 </body>
 </html>
